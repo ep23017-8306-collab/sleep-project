@@ -1039,7 +1039,8 @@ class Trainer:
     # 評価：クラス別精度・平均認識率の算出
     # ------------------------------------------------------------------
     @torch.no_grad()
-    def evaluate(self, eval_loader: DataLoader, all_classes, stage_label: str):
+    def evaluate(self, eval_loader: DataLoader, all_classes, stage_label: str,
+                 return_detail: bool = False, verbose: bool = True):
         model = self.model
         model.eval()
         class_correct = defaultdict(int)
@@ -1053,19 +1054,49 @@ class Trainer:
                 if p == t:
                     class_correct[t] += 1
 
-        print(f"\n----- 評価結果: {stage_label} -----")
+        if verbose:
+            print(f"\n----- 評価結果: {stage_label} -----")
         accs = []
+        per_class_acc = {}
         for c in sorted(all_classes):
             total = class_total.get(c, 0)
             correct = class_correct.get(c, 0)
             acc = 100.0 * correct / total if total > 0 else float("nan")
+            per_class_acc[c] = acc
             if total > 0:
                 accs.append(acc)
-            print(f"  Class {c}: {acc:.2f}% ({correct}/{total})")
+            if verbose:
+                print(f"  Class {c}: {acc:.2f}% ({correct}/{total})")
 
         avg_acc = float(np.mean(accs)) if len(accs) > 0 else float("nan")
-        print(f"  >>> Average Accuracy: {avg_acc:.2f}%")
+        if verbose:
+            print(f"  >>> Average Accuracy: {avg_acc:.2f}%")
+
+        if return_detail:
+            return avg_acc, per_class_acc
         return avg_acc
+
+    # ------------------------------------------------------------------
+    # 再構成品質の評価：Adapter有無で再構成画像のMSEを比較する
+    # ------------------------------------------------------------------
+    @torch.no_grad()
+    def evaluate_reconstruction_quality(self, eval_loader: DataLoader, max_batches: int = 20):
+        """VAEの再構成誤差（MSE）を算出する。Adapter有無比較用。"""
+        model = self.model
+        model.eval()
+        total_mse = 0.0
+        n = 0
+        for i, (x, y) in enumerate(eval_loader):
+            if i >= max_batches:
+                break
+            x = x.to(self.device)
+            x_flat = x.view(x.size(0), -1)
+            mu, logvar, feat = model.encoder(x)
+            x_hat = model.decoder(mu)  # 平均ベクトルで決定的に再構成
+            mse = F.mse_loss(x_hat, x_flat, reduction="sum").item()
+            total_mse += mse
+            n += x.size(0)
+        return total_mse / max(n, 1)
 
 
 # ============================================================================
